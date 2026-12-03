@@ -1,8 +1,8 @@
 name: pavement-tools
-version: 0.1.0
+version: 0.2.0
 authors:
   - BenChenshun
-description: Grasshopper components for pavement depth screening and EnergyPlus CondFD.
+description: Grasshopper components for pavement depth screening, KA bottom temperatures, and EnergyPlus CondFD.
 license: MIT
 keywords:
   - grasshopper

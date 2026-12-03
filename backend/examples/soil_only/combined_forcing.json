@@ -1,0 +1,71 @@
+{
+  "description": "Homogeneous soil at 0.5, 1, 3 and 4 daily penetration depths; periodic solar, air and sky forcing; frozen State College KA bottom.",
+  "period_hours": 24,
+  "forcing": {
+    "albedo": 0.3,
+    "h_convection_W_m2K": 15.0,
+    "h_longwave_linearized_W_m2K": 5.0,
+    "solar_W_m2": {
+      "mean": 300,
+      "amplitude": 300,
+      "peak_hour": 12
+    },
+    "air_C": {
+      "mean": 25,
+      "amplitude": 5,
+      "peak_hour": 15
+    },
+    "sky_C": {
+      "mean": 15,
+      "amplitude": 3,
+      "peak_hour": 15
+    }
+  },
+  "materials": {
+    "soil": {
+      "thickness_m": 0.3,
+      "k_W_mK": 1.59,
+      "rho_kg_m3": 2066,
+      "cp_J_kgK": 1214
+    }
+  },
+  "cases": {
+    "soil_only": {
+      "layers": [
+        {
+          "material": "soil"
+        }
+      ],
+      "bottom": {
+        "kind": "dirichlet",
+        "temperature_model": {
+          "type": "kusuda_achenbach",
+          "mean_surface_C": 14.067270278931,
+          "amplitude_surface_K": 20.435478210449,
+          "phase_days": 60.0,
+          "diffusivity_m2_s": 6.45e-07,
+          "reference_day_of_year": 202,
+          "source": "EnergyPlus 24.2 CalcSoilSurfTemp applied to State College TMYx 2009-2023",
+          "assumptions": "Preprocessor soil class 2, ground surface class 4; uncalibrated background model"
+        }
+      }
+    }
+  },
+  "energyplus": {
+    "version": "24.2",
+    "timesteps_per_hour": 60,
+    "space_discretization_constant": 0.5,
+    "warmup_days": 120,
+    "controlled_emissivity": 1e-05,
+    "adiabatic_h_W_m2K": 1e-06,
+    "reference_air_C": 20,
+    "weather_emissivity": 0.9,
+    "weather_begin_month": 6,
+    "weather_begin_day": 1,
+    "weather_end_month": 6,
+    "weather_end_day": 30,
+    "dirichlet_penalty_W_m2K": 100000.0,
+    "bottom_temperature_tolerance_K": 0.001,
+    "heat_balance_algorithm": "ConductionFiniteDifference"
+  }
+}

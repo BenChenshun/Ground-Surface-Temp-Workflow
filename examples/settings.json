@@ -1,0 +1,54 @@
+{
+  "source_model": "synthetic_source.epJSON",
+  "target_surface": "PAVEMENT",
+  "epw": "",
+  "pavement_layers": [
+    {
+      "thickness_m": 0.15,
+      "k_W_mK": 2.6,
+      "rho_kg_m3": 2420.0,
+      "cp_J_kgK": 900.0
+    }
+  ],
+  "soil_layers": [
+    {
+      "thickness_m": 0.4,
+      "k_W_mK": 1.59,
+      "rho_kg_m3": 2066.0,
+      "cp_J_kgK": 1214.0
+    }
+  ],
+  "bottom": {
+    "type": "kusuda_achenbach",
+    "parameters": {
+      "mean_surface_C": 15,
+      "amplitude_surface_K": 10,
+      "phase_days": 30,
+      "diffusivity_m2_s": 6.34e-07,
+      "type": "kusuda_achenbach",
+      "reference_day_of_year": 182
+    },
+    "penalty_W_m2K": 1000000.0
+  },
+  "run_start": [
+    7,
+    1
+  ],
+  "run_end": [
+    7,
+    1
+  ],
+  "report_start": [
+    7,
+    1
+  ],
+  "warmup_days": 30,
+  "timesteps_per_hour": 30,
+  "space_constant": 0.5,
+  "albedo": 0.3,
+  "emissivity": 0.9,
+  "outside_convection": "native",
+  "outside_h_W_m2K": 15,
+  "bottom_tolerance_K": 0.01,
+  "flux_tolerance_W_m2": 0.02
+}

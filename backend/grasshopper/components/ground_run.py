@@ -1,5 +1,5 @@
 """Paste into a Rhino 8 Grasshopper Python 3 component (item access).
-Inputs: request_json, repo_path, output_root, execute, run_simulation
+Inputs: request_json, repo_path, output_root, execute, run_simulation, target_surfaces
 Optional override: python_executable
 Outputs: idf, epjson, sql, surface_csv, audit, folder, status
 Use a Button for execute. run_simulation=False exports only.
@@ -23,7 +23,7 @@ def backend_python(repo, override=None):
             return candidate
     raise ValueError('Install the repository Python environment in .venv or supply python_executable')
 
-def launch(request, repo, python, root, simulate):
+def launch(request, repo, python, root, simulate, targets=None):
     python = backend_python(repo, python)
     if not os.path.isfile(python):raise ValueError('Select the repository virtual-environment Python executable')
     backend=os.path.join(repo,'grasshopper','ground_workflow.py')
@@ -32,7 +32,10 @@ def launch(request, repo, python, root, simulate):
     stamp=datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8]
     folder=os.path.join(root,'ground_'+stamp)
     request_file=os.path.join(root,'request_'+stamp+'.json')
-    with open(request_file,'w') as f:json.dump(json.loads(request),f,indent=2)
+    settings = json.loads(request)
+    if targets:
+        settings['target_surfaces'] = [str(target) for target in targets]
+    with open(request_file,'w') as f:json.dump(settings,f,indent=2)
     # Rhino's embedded Python settings can point the backend at a different standard library.
     command=[python,'-E',backend,'--request',request_file,'--out',folder]
     if simulate:command.append('--run')
@@ -49,7 +52,7 @@ if 'ghenv' in globals():
     if pressed and not state['pressed']:
         state['pressed']=True;sc.sticky[key]=state
         try:
-            state['result']=launch(str(request_json),str(repo_path),globals().get('python_executable'),str(output_root),bool(globals().get('run_simulation',False)))
+            state['result']=launch(str(request_json),str(repo_path),globals().get('python_executable'),str(output_root),bool(globals().get('run_simulation',False)),globals().get('target_surfaces'))
         except Exception as exc:
             state['result']={'status':str(exc)}
             raise

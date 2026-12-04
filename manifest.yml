@@ -1,5 +1,5 @@
 name: pavement-tools
-version: 0.2.0
+version: 0.2.1
 authors:
   - BenChenshun
 description: Grasshopper components for pavement depth screening, KA bottom temperatures, and EnergyPlus CondFD.

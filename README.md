@@ -2,7 +2,7 @@
 
 Pavement Tools adds weather-driven penetration-depth screening and a CondFD pavement/soil workflow to Rhino 8 Grasshopper. It uses a dedicated outdoor roof as a one-dimensional pavement and soil column.
 
-[Download the Windows Yak installer](pavement-tools-0.2.0-any-win.yak)
+[Download the Windows Yak installer](pavement-tools-0.2.1-any-win.yak)
 
 ## Installation
 
@@ -24,3 +24,5 @@ The bundled example is synthetic. Set its `source_model` to the absolute path of
 **KA Bottom Temperature** fits the EPW's monthly ground records, when available. With no usable ground records it fits an annual harmonic to dry-bulb air temperatures as a surface proxy. The summary identifies the data source and whether diffusivity was fitted, supplied, or assumed. A weather-derived estimate requires site measurements for calibration. This component runs in Rhino's Python 3 runtime without a separate Python executable.
 
 Source for the Grasshopper scripts and backend is in `backend/grasshopper`. The release does not redistribute Ladybug or Honeybee components, EnergyPlus, external EPWs, or the private research repository.
+
+Ground Run accepts an optional list of exported roof identifiers at `target_surfaces`. Use one dedicated, load-free ground Room with one horizontal roof per patch in the same export. The selected patches share construction and bottom settings. Multi-patch simulations write hourly outside-face temperatures for the whole model into one SQL and audit each target.

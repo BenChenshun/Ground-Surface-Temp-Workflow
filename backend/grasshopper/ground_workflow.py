@@ -1,6 +1,6 @@
 """Patch a Honeybee-exported EnergyPlus 24.2 model without altering its source.
 
-Only a designated, load-free ground room is converted to a numerical reservoir.
+Each designated, load-free ground room is converted to a numerical reservoir.
 Native weather solar and longwave stay active at the pavement exterior.
 """
 import argparse,copy,csv,hashlib,json,math,re,subprocess,sys
@@ -21,8 +21,17 @@ def number(v,name,lo=None,hi=None):
 
 def validate_request(r):
     r=copy.deepcopy(r)
-    for k in ['source_model','target_surface','epw','soil_layers','bottom']:
+    for k in ['source_model','epw','soil_layers','bottom']:
         if k not in r:raise ValueError('Missing '+k)
+    targets = r.get('target_surfaces', [r.get('target_surface')])
+    if (not isinstance(targets, list) or not targets or
+            any(not isinstance(target, str) or not target.strip() for target in targets)):
+        raise ValueError('Provide one or more exported roof identifiers')
+    targets = [target.strip() for target in targets]
+    if len({target.casefold() for target in targets}) != len(targets):
+        raise ValueError('Target surface identifiers must be unique')
+    r['target_surfaces'] = targets
+    r['target_surface'] = targets[0]
     for k in ['source_model','epw']:
         r[k]=str(Path(r[k]).expanduser().resolve())
         if not Path(r[k]).is_file():raise ValueError('Missing file: '+r[k])
@@ -98,9 +107,29 @@ def prepare_model(source,r):
     version=list(model.get('Version',{}).values())
     if len(version)!=1 or version[0].get('version_identifier')!='24.2':raise ValueError('Export EnergyPlus 24.2 first; automatic version transition is not performed')
     if any(k.upper().startswith(PREFIX) for objects in model.values() if isinstance(objects,dict) for k in objects):raise ValueError('Model already has PG_ objects; select the unmodified Honeybee export')
+    targets = r.get('target_surfaces') or [r['target_surface']]
+    patches = [_apply_patch(model, r, target, PREFIX if i == 0 else f'PG_P{i+1}_')
+               for i, target in enumerate(targets)]
+    if len(patches) == 1:
+        return model, patches[0]
+
+    # UTCI consumes the hourly outside temperatures of the whole HB model.
+    # The boundary audit still uses timestep inside-face and reservoir outputs.
+    variables = model['Output:Variable']
+    outside = 'Surface Outside Face Temperature'
+    for name in list(variables):
+        if variables[name].get('variable_name', '').casefold() == outside.casefold():
+            del variables[name]
+    variables[PREFIX+'UTCI_outside_temperature'] = {
+        'key_value': '*', 'variable_name': outside, 'reporting_frequency': 'Hourly'}
+    return model, {'target_surfaces': [patch['target_surface'] for patch in patches],
+                   'patches': patches, 'algorithm': r['algorithm'], 'bottom_type': r['bottom']['type']}
+
+
+def _apply_patch(model, r, target, prefix):
     surfaces=model.get('BuildingSurface:Detailed',{})
-    keys=[k for k in surfaces if k.lower()==r['target_surface'].lower()]
-    if len(keys)!=1:raise ValueError('Target surface not found; use inspect to list exported names')
+    keys=[k for k in surfaces if k.lower()==target.lower()]
+    if len(keys)!=1:raise ValueError('Target surface not found: '+target+'; use inspect to list exported names')
     roof=keys[0];zone=surfaces[roof]['zone_name'];owners=owner_targets(model,zone)
     selected={k for k,v in surfaces.items() if v.get('zone_name','').lower()==zone.lower()}
     roofs=[k for k in selected if surfaces[k]['surface_type'].lower() in ['roof','ceiling']]
@@ -143,21 +172,24 @@ def prepare_model(source,r):
     cfg['forcing'].update(albedo=r['albedo'],h_convection_W_m2K=r['outside_h_W_m2K'])
     cfg['energyplus'].update(heat_balance_algorithm='ConductionFiniteDifference' if r['algorithm']=='CondFD' else 'ConductionTransferFunction',warmup_days=r['warmup_days'],timesteps_per_hour=r['timesteps_per_hour'],space_discretization_constant=r['space_constant'],weather_emissivity=r['emissivity'],dirichlet_penalty_W_m2K=b.get('penalty_W_m2K',1e6),weather_begin_month=r['run_start'][0],weather_begin_day=r['run_start'][1],weather_end_month=r['run_end'][0],weather_end_day=r['run_end'][1])
     template=build_model(cfg,'ground','weather')
-    names={k:PREFIX+k.replace(' ','_') for objects in template.values() for k in objects if k not in template and k not in ['Outside','Inside']}
-    names.update({n:PREFIX+n for n in ['SUPPLY_NODE','ZONE_NODE','RETURN_NODE']})
+    names={k:prefix+k.replace(' ','_') for objects in template.values() for k in objects if k not in template and k not in ['Outside','Inside']}
+    names.update({n:prefix+n for n in ['SUPPLY_NODE','ZONE_NODE','RETURN_NODE']})
     names['PAVEMENT']=roof;names['RESERVOIR']=zone
     t={typ:rename(objects,names) for typ,objects in template.items()}
     for program in t.get('EnergyManagementSystem:Program',{}).values():
         for line in program['lines']:
-            line['program_line']=re.sub(r'\bKA_[A-Z_]+\b',lambda m:PREFIX+m.group(0),line['program_line'])
+            line['program_line']=re.sub(r'\bKA_[A-Z_]+\b',lambda m:prefix+m.group(0),line['program_line'])
     # Use a per-surface algorithm; global conduction algorithm of other rooms stays intact.
     global_hb=model.setdefault('HeatBalanceAlgorithm',{'Heat balance':{'algorithm':'ConductionTransferFunction'}})
     if len(global_hb)!=1:raise ValueError('Expected a single global HeatBalanceAlgorithm')
     hb=next(iter(global_hb.values()));hb['minimum_surface_convection_heat_transfer_coefficient_value']=1e-6;hb['maximum_surface_convection_heat_transfer_coefficient_value']=max(float(hb.get('maximum_surface_convection_heat_transfer_coefficient_value',1000)),b.get('penalty_W_m2K',1e6),b.get('h_W_m2K',0))
     skip={'Version','Building','HeatBalanceAlgorithm','SurfaceConvectionAlgorithm:Inside','SurfaceConvectionAlgorithm:Outside','GlobalGeometryRules','Zone','BuildingSurface:Detailed','HeatBalanceSettings:ConductionFiniteDifference','RunPeriod','SimulationControl','Timestep'}
     for typ,objects in t.items():
-        if typ not in skip:model.setdefault(typ,{}).update(objects)
-    model.setdefault('SurfaceProperty:HeatTransferAlgorithm',{})[PREFIX+'Ground_algorithm']={'surface_name':roof,'algorithm':cfg['energyplus']['heat_balance_algorithm']}
+        if typ in {'Output:VariableDictionary','Output:EnergyManagementSystem'}:
+            model.setdefault(typ, objects)
+        elif typ not in skip:
+            model.setdefault(typ,{}).update(objects)
+    model.setdefault('SurfaceProperty:HeatTransferAlgorithm',{})[prefix+'Ground_algorithm']={'surface_name':roof,'algorithm':cfg['energyplus']['heat_balance_algorithm']}
     if r['algorithm']=='CondFD':model['HeatBalanceSettings:ConductionFiniteDifference']=t['HeatBalanceSettings:ConductionFiniteDifference']
     model['Timestep']=t['Timestep'];model['SimulationControl']=t['SimulationControl'];model['RunPeriod']=t['RunPeriod']
     for period in model['RunPeriod'].values():period.update(begin_year=2025,end_year=2025,day_of_week_for_start_day=date(2025,*r['run_start']).strftime('%A'))
@@ -177,23 +209,27 @@ def prepare_model(source,r):
         model.setdefault('Schedule:File',{})[source_schedule]={'file_name':'bottom_temperature.csv','column_number':1,'rows_to_skip_at_top':1,'number_of_hours_of_data':8760,'column_separator':'Comma','interpolate_to_timestep':'No','minutes_per_item':60}
         with open(b['csv_path'],newline='') as f:annual=[float(x['temperature_C']) for x in csv.DictReader(f)]
         start_index=(date(2025,*r['run_start']).timetuple().tm_yday-1)*24
-        model.setdefault('EnergyManagementSystem:Sensor',{})[PREFIX+'FILE_VALUE']={'output_variable_or_output_meter_index_key_name':source_schedule,'output_variable_or_output_meter_name':'Schedule Value'}
-        model.setdefault('EnergyManagementSystem:Actuator',{})[PREFIX+'FILE_TARGET']={'actuated_component_unique_name':schedule,'actuated_component_type':'Schedule:Constant','actuated_component_control_type':'Schedule Value'}
-        lines=['IF WarmupFlag == 1',f'SET PG_FILE_TARGET = {annual[start_index]:.15g}','ELSE','SET PG_FILE_TARGET = PG_FILE_VALUE','ENDIF']
-        model.setdefault('EnergyManagementSystem:Program',{})[PREFIX+'FILE_BOUNDARY']={'lines':[{'program_line':x} for x in lines]}
-        model.setdefault('EnergyManagementSystem:ProgramCallingManager',{})[PREFIX+'File_manager']={'energyplus_model_calling_point':'BeginZoneTimestepBeforeInitHeatBalance','programs':[{'program_name':PREFIX+'FILE_BOUNDARY'}]}
+        model.setdefault('EnergyManagementSystem:Sensor',{})[prefix+'FILE_VALUE']={'output_variable_or_output_meter_index_key_name':source_schedule,'output_variable_or_output_meter_name':'Schedule Value'}
+        model.setdefault('EnergyManagementSystem:Actuator',{})[prefix+'FILE_TARGET']={'actuated_component_unique_name':schedule,'actuated_component_type':'Schedule:Constant','actuated_component_control_type':'Schedule Value'}
+        lines=['IF WarmupFlag == 1',f'SET {prefix}FILE_TARGET = {annual[start_index]:.15g}','ELSE',f'SET {prefix}FILE_TARGET = {prefix}FILE_VALUE','ENDIF']
+        model.setdefault('EnergyManagementSystem:Program',{})[prefix+'FILE_BOUNDARY']={'lines':[{'program_line':x} for x in lines]}
+        model.setdefault('EnergyManagementSystem:ProgramCallingManager',{})[prefix+'File_manager']={'energyplus_model_calling_point':'BeginZoneTimestepBeforeInitHeatBalance','programs':[{'program_name':prefix+'FILE_BOUNDARY'}]}
     model['Output:SQLite']={PREFIX+'SQLite':{'option_type':'SimpleAndTabular'}}
-    model.setdefault('Output:Variable',{})[PREFIX+'Bottom_conduction']={'key_value':roof,'variable_name':'Surface Inside Face Conduction Heat Transfer Rate per Area','reporting_frequency':'Timestep'}
+    model.setdefault('Output:Variable',{})[prefix+'Bottom_conduction']={'key_value':roof,'variable_name':'Surface Inside Face Conduction Heat Transfer Rate per Area','reporting_frequency':'Timestep'}
     manifest={'target_surface':roof,'target_zone':zone,'soil_depth_m':sum(m['thickness_m'] for m in r['soil_layers']),'pavement_depth_m':sum(m['thickness_m'] for m in r['pavement_layers']), 'total_solid_depth_m':sum(m['thickness_m'] for m in r['pavement_layers']+r['soil_layers']), 'algorithm':r['algorithm'],'algorithm_scope':'selected pavement surface only','bottom_type':kind,'bottom_schedule':names['DEEP_TEMPERATURE'],'h_bottom_W_m2K':film['convection_coefficient_1'],'construction':names['PAVEMENT_COLUMN'], 'warnings':['Fictitious room geometry is unchanged; solid-domain depth is the roof construction thickness.','Bottom conditions are finite-film approximations with suppressed interior radiation; verify the actual temperature/flux audit.','Timestep, run period, warmup, convection coefficient limits and CondFD discretization settings are model-wide. Other existing CondFD surfaces share the settings.','Weather spinup starts at run_start; repeated warmup days alone do not establish a seasonal soil profile.','This workflow adds numerical reservoir HVAC. Do not interpret its energy as building loads.','Native exterior convection and radiation differ from the simplified analytical screening assumptions.','Kusuda–Achenbach parameters and scheduled temperatures require independent site/depth justification.']}
-    return model,manifest
+    manifest['algorithm_override'] = prefix+'Ground_algorithm'
+    return manifest
 
 def audit_model(model,r,manifest):
+    if 'patches' in manifest:
+        patches = {patch['target_surface']: audit_model(model,r,patch) for patch in manifest['patches']}
+        return {'patches': patches, 'all_checks_pass': all(p['all_checks_pass'] for p in patches.values())}
     construction=model['Construction'][manifest['construction']]
     ordered=[construction['outside_layer']]+[construction['layer_'+str(i)] for i in range(2,11) if 'layer_'+str(i) in construction]
     mats=[model['Material'][k] for k in ordered]
     depth=sum(m['thickness'] for m in mats)
     checks={'solid_depth_matches':abs(depth-manifest['total_solid_depth_m'])<1e-10,
-            'surface_algorithm_matches':model['SurfaceProperty:HeatTransferAlgorithm'][PREFIX+'Ground_algorithm']['algorithm']==('ConductionFiniteDifference' if r['algorithm']=='CondFD' else 'ConductionTransferFunction'),
+            'surface_algorithm_matches':model['SurfaceProperty:HeatTransferAlgorithm'][manifest.get('algorithm_override', PREFIX+'Ground_algorithm')]['algorithm']==('ConductionFiniteDifference' if r['algorithm']=='CondFD' else 'ConductionTransferFunction'),
             'exterior_albedo_matches':abs(1-mats[0]['solar_absorptance']-r['albedo'])<1e-10,
             'exterior_emissivity_matches':abs(mats[0]['thermal_absorptance']-r['emissivity'])<1e-10,
             'inside_emissivity_suppressed':mats[-1]['thermal_absorptance']<=1e-5}
@@ -215,11 +251,34 @@ def read_source(path,exe,out):
 def audit_output(out,r,manifest):
     out=Path(out)
     with (out/'run/eplusout.csv').open(newline='') as f:rows=list(csv.DictReader(f))
-    def v(key,var):
-        match=[k for k in rows[0] if k.upper().startswith((key+':'+var+' [').upper())]
+    multi = 'patches' in manifest
+    patches = manifest.get('patches', [manifest])
+    with (out/'surface_results.csv').open('w', newline='') as f:
+        writer = csv.writer(f)
+        header = ['Date/Time','in_report_window','surface_C','bottom_C','reservoir_C','target_C','bottom_flux_W_m2','reported_inside_conduction_W_m2']
+        writer.writerow(['surface_id', *header] if multi else header)
+        reports = {patch['target_surface']: _audit_patch(out,r,patch,rows,writer,multi) for patch in patches}
+    report = ({'patches': reports, 'all_checks_pass': all(p['all_checks_pass'] for p in reports.values())}
+              if multi else next(iter(reports.values())))
+    (out/'boundary_audit.json').write_text(json.dumps(report,indent=2))
+    return report
+
+
+def _audit_patch(out,r,manifest,rows,writer,multi):
+    if not rows:raise ValueError('EnergyPlus output CSV has no simulation samples')
+    def column(key,var,frequency=None):
+        match=[k for k in rows[0] if k.upper().startswith((key+':'+var+' [').upper())
+               and (frequency is None or k.upper().endswith('('+frequency.upper()+')'))]
         if len(match)!=1:raise ValueError('Audit output missing/ambiguous: '+key+':'+var)
-        return np.array([float(row[match[0]]) for row in rows])
+        return match[0]
+
     roof=manifest['target_surface'];zone=manifest['target_zone'];sch=manifest['bottom_schedule']
+    if multi:
+        timestep_column = column(sch,'Schedule Value','TimeStep')
+        rows = [row for row in rows if row.get(timestep_column) not in (None, '')]
+    def v(key,var):
+        name = column(key,var,'TimeStep' if multi else None)
+        return np.array([float(row[name]) for row in rows])
     target=v(sch,'Schedule Value');tb=v(roof,'Surface Inside Face Temperature');tz=v(zone,'Zone Mean Air Temperature')
     h=v(roof,'Surface Inside Face Convection Heat Transfer Coefficient')
     rad=v(roof,'Surface Inside Face Net Surface Thermal Radiation Heat Gain Rate per Area')
@@ -252,11 +311,17 @@ def audit_output(out,r,manifest):
         report['max_robin_flux_residual_W_m2']=float(max(abs(q-expected)))
         checks['robin_flux']=report['max_robin_flux_residual_W_m2']<r['flux_tolerance_W_m2']
     report.update(checks=checks,all_checks_pass=all(checks.values()),note='Boundary enforcement audit, not field validation or proof of seasonal/depth convergence. Flux uses EP reported convection and radiation; timestep-averaged zone temperature can differ from the air reference used in the surface solve.')
-    (out/'boundary_audit.json').write_text(json.dumps(report,indent=2))
-    ts=v(roof,'Surface Outside Face Temperature')
-    with (out/'surface_results.csv').open('w',newline='') as f:
-        w=csv.writer(f);w.writerow(['Date/Time','in_report_window','surface_C','bottom_C','reservoir_C','target_C','bottom_flux_W_m2','reported_inside_conduction_W_m2'])
-        w.writerows(zip([row['Date/Time'] for row in rows],checkmask.astype(int),ts,tb,tz,target,q,conduction))
+    name = column(roof,'Surface Outside Face Temperature','Hourly' if multi else None)
+    outside = [row.get(name) for row in rows]
+    values = zip([row['Date/Time'] for row in rows],checkmask.astype(int),outside,tb,tz,target,q,conduction)
+    if multi:
+        report['hourly_surface_samples'] = sum(value not in (None, '') for value in outside)
+        expected_hours = 24 * ((date(2025,*r['run_end']) - date(2025,*r['run_start'])).days + 1)
+        checks['hourly_surface_coverage'] = report['hourly_surface_samples'] == expected_hours
+        report['all_checks_pass'] = all(checks.values())
+        writer.writerows((roof, *row) for row in values if row[2] not in (None, ''))
+    else:
+        writer.writerows(values)
     return report
 
 def execute(request,out,run=False):
